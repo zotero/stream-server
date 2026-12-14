@@ -140,7 +140,12 @@ module.exports = async function (onInit) {
 			connections.sendEvent(connection, 'connected', data);
 			
 			ws.on('message', function (message) {
-				handleClientMessage(ws, message);
+				handleClientMessage(ws, message).catch(function (e) {
+					// handleClientMessage() handles its own errors, so this shouldn't happen, but
+					// don't let a single connection bring down the process if it does
+					log.error(e, ws);
+					ws.terminate();
+				});
 			});
 			
 			ws.on('close', function () {
