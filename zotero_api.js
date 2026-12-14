@@ -124,11 +124,12 @@ exports.checkPublicTopicAccess = queue.wrap(async function (topic, connection) {
 	
 	log.error("Got " + response.status + " from API for " + url, connection);
 	
-	// This shouldn't happen
-	if (utils.isClientError(response.status)) {
-		response.statusCode = 500;
+	// Other client errors shouldn't happen, but pass through 429 so clients back off
+	var status = response.status;
+	if (utils.isClientError(status) && status != 429) {
+		status = 500;
 	}
-	throw new utils.WSError(response.status, await response.text);
+	throw new utils.WSError(status, await response.text());
 });
 
 
