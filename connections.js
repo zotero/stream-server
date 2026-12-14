@@ -44,6 +44,13 @@ module.exports = function () {
 	var continuedTimeouts = {};
 
 	/**
+	 * Redis channel for an API key's notifications
+	 */
+	function keyChannel(apiKeyID) {
+		return (config.get('redis').prefix || '') + 'api-key:' + apiKeyID;
+	}
+
+	/**
 	 * Debounce notification sending if there is a 'continued' flag,
 	 * otherwise pass through instantly
 	 */
@@ -316,7 +323,7 @@ module.exports = function () {
 			// Subscribe to redis channel if this apiKey is new
 			if (keySubscriptions[apiKey].length == 0) {
 				this.addKeyMapping(apiKeyID, apiKey);
-				redis.subscribe((config.get('redis').prefix || '') + 'api-key:' + apiKeyID, this.handleNotification.bind(this));
+				redis.subscribe(keyChannel(apiKeyID), this.handleNotification.bind(this));
 			}
 			keySubscriptions[apiKey].push(subscription);
 			
@@ -362,7 +369,7 @@ module.exports = function () {
 					if (!keySubscriptions[apiKey].length) {
 						delete keySubscriptions[apiKey];
 						this.removeKeyMapping(apiKeyID);
-						redis.unsubscribe((config.get('redis').prefix || '') + apiKeyID);
+						redis.unsubscribe(keyChannel(apiKeyID));
 					}
 					break;
 				}
