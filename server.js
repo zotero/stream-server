@@ -232,6 +232,36 @@ module.exports = async function (onInit) {
 		let successful = {};
 		let failed = [];
 		
+		// If verifying a subscription fails (e.g., an invalid or rate-limited API key or an API
+		// timeout) and the connection already has subscriptions for another API key, report the
+		// failure in 'errors' instead of closing the connection, so that a client that subscribes
+		// many keys on one connection doesn't lose all of them. Otherwise, close the connection as
+		// before, since clients (e.g., the Zotero client) rely on reconnecting to retry.
+		let handleVerifyError = function (e, apiKey, topics) {
+			let hasOtherKeys = connection.subscriptions.some(
+				sub => sub.apiKey != 'public' && sub.apiKey != apiKey
+			);
+			if (!hasOtherKeys) {
+				throw e;
+			}
+			// Use the close code the connection would have been closed with (e.g., 4403, 4429, 4500)
+			let code = e instanceof WSError ? e.code : 4500;
+			let error = e instanceof WSError ? e.message : "Server Error";
+			if (utils.isServerError(code - 4000)) {
+				log.error(e, connection);
+				// Hide real error message for 500 errors other than 503, as wsEnd() does
+				if (code != 4503 && (!config.has('dev') || !config.get('dev'))) {
+					error = "Error";
+				}
+			}
+			else {
+				log.warn(code + " - " + error, connection);
+			}
+			for (let topic of (topics && topics.length ? topics : [undefined])) {
+				failed.push({ apiKey, topic, error, code });
+			}
+		};
+		
 		// Verify subscriptions
 		for (let i = 0; i < data.subscriptions.length; i++) {
 			let sub = data.subscriptions[i];
@@ -248,10 +278,16 @@ module.exports = async function (onInit) {
 			}
 			
 			if (apiKey) {
-				if (!rateLimiter.checkLimit(connection.remoteAddress)) {
-					throw new WSError(429, "Too Many Requests");
+				try {
+					if (!rateLimiter.checkLimit(connection.remoteAddress)) {
+						throw new WSError(429, "Too Many Requests");
+					}
+					var {topics: availableTopics, apiKeyID} = await zoteroAPI.getKeyInfo(apiKey, connection);
 				}
-				var {topics: availableTopics, apiKeyID} = await zoteroAPI.getKeyInfo(apiKey, connection);
+				catch (e) {
+					handleVerifyError(e, apiKey, topics);
+					continue;
+				}
 			}
 			else if (!topics) {
 				throw new WSError(400, "Either 'apiKey' or 'topics' must be provided");
@@ -296,7 +332,13 @@ module.exports = async function (onInit) {
 						}
 					}
 					else {
-						var hasAccess = await zoteroAPI.checkPublicTopicAccess(topic, connection);
+						try {
+							var hasAccess = await zoteroAPI.checkPublicTopicAccess(topic, connection);
+						}
+						catch (e) {
+							handleVerifyError(e, undefined, [topic]);
+							continue;
+						}
 						if (hasAccess) {
 							if (!successful.public) {
 								successful.public = {
@@ -361,7 +403,8 @@ module.exports = async function (onInit) {
 			results.errors.push({
 				apiKey: f.apiKey != 'public' ? f.apiKey : undefined,
 				topic: f.topic,
-				error: f.error
+				error: f.error,
+				code: f.code
 			});
 		}
 		

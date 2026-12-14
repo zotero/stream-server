@@ -36,6 +36,7 @@ mockery.warnOnUnregistered(false);
 
 var zoteroAPI = require('../zotero_api');
 var rateLimiter = require('../rate_limiter');
+var utils = require('../utils');
 var connections = require('../connections');
 var redis = require('./support/redis_mock');
 var WebSocket = require('./support/websocket');
@@ -1319,7 +1320,7 @@ describe("Streamer Tests:", function () {
 			ws3.on('close', onClose);
 		});
 
-		it('should reject createSubscriptions when rate limit is exceeded', function (done) {
+		it('should report a rate-limited createSubscriptions in errors if the connection has other keys', function (done) {
 			// rateLimitRequests is 3 in test config
 			var ws = new WebSocket;
 			ws.on('message', function (data) {
@@ -1348,23 +1349,134 @@ describe("Streamer Tests:", function () {
 
 					zoteroAPI.getKeyInfo.restore();
 
-					// Fourth should be rate limited
-					ws.on('close', function (code, reason) {
-						assert.equal(code, 4429);
-						assert.equal(reason, "Too Many Requests");
-						done();
-					});
-
-					ws.send({
+					// Fourth should be rate limited, without closing the connection
+					var fields = yield ws.send({
 						action: 'createSubscriptions',
 						subscriptions: [{
 							apiKey: keys[3].apiKey
 						}]
-					});
+					}, 'subscriptionsCreated');
+					assert.lengthOf(fields.subscriptions, 0);
+					assert.lengthOf(fields.errors, 1);
+					assert.equal(fields.errors[0].code, 4429);
+					assert.equal(fields.errors[0].error, "Too Many Requests");
+					ws.end();
+					done();
 				}));
 			});
 		});
 
+		it('should report a failed API key in errors if the connection has other keys', function (done) {
+			var ws = new WebSocket;
+			ws.on('message', function (data) {
+				onEvent(data, 'connected', Promise.coroutine(function* () {
+					var key1 = makeAPIKey();
+					var timeoutKey = makeAPIKey();
+					var invalidKey = makeAPIKey();
+					var key2 = makeAPIKey();
+					var topics1 = ['/users/123456'];
+					var topics2 = ['/groups/234567'];
+					
+					// Not testing the rate limiter here
+					var limitStub = sinon.stub(rateLimiter, 'checkLimit').returns(true);
+					var stub = sinon.stub(zoteroAPI, 'getKeyInfo').callsFake(function (apiKey) {
+						if (apiKey == key1.apiKey) {
+							return Promise.resolve({ topics: topics1, apiKeyID: key1.apiKeyID });
+						}
+						if (apiKey == key2.apiKey) {
+							return Promise.resolve({ topics: topics2, apiKeyID: key2.apiKeyID });
+						}
+						if (apiKey == timeoutKey.apiKey) {
+							return Promise.reject(
+								new utils.WSError(500, "API request timed out after 5000 ms")
+							);
+						}
+						return Promise.reject(new utils.WSError(403, "Invalid API key"));
+					});
+					
+					// First key succeeds
+					var fields = yield ws.send({
+						action: 'createSubscriptions',
+						subscriptions: [{ apiKey: key1.apiKey }]
+					}, 'subscriptionsCreated');
+					assert.lengthOf(fields.errors, 0);
+					
+					// API timeout for a specific topic
+					fields = yield ws.send({
+						action: 'createSubscriptions',
+						subscriptions: [{ apiKey: timeoutKey.apiKey, topics: ['/users/345678'] }]
+					}, 'subscriptionsCreated');
+					assert.lengthOf(fields.subscriptions, 0);
+					assert.lengthOf(fields.errors, 1);
+					assert.equal(fields.errors[0].apiKey, timeoutKey.apiKey);
+					assert.equal(fields.errors[0].topic, '/users/345678');
+					assert.equal(fields.errors[0].code, 4500);
+					// Real message is hidden for server errors
+					assert.equal(fields.errors[0].error, "Error");
+					
+					// Invalid key alongside a valid one in the same message
+					fields = yield ws.send({
+						action: 'createSubscriptions',
+						subscriptions: [{ apiKey: invalidKey.apiKey }, { apiKey: key2.apiKey }]
+					}, 'subscriptionsCreated');
+					stub.restore();
+					limitStub.restore();
+					assert.lengthOf(fields.subscriptions, 1);
+					assert.equal(fields.subscriptions[0].apiKey, key2.apiKey);
+					assert.sameMembers(fields.subscriptions[0].topics, topics2);
+					assert.lengthOf(fields.errors, 1);
+					assert.equal(fields.errors[0].apiKey, invalidKey.apiKey);
+					assert.isUndefined(fields.errors[0].topic);
+					assert.equal(fields.errors[0].code, 4403);
+					assert.equal(fields.errors[0].error, "Invalid API key");
+					
+					// The connection should still be open with both keys' subscriptions
+					var expectedTopics = topics1.concat(topics2);
+					var receivedTopics = [];
+					ws.on('message', function (data) {
+						onEvent(data, 'topicUpdated', function (fields) {
+							receivedTopics.push(fields.topic);
+							if (receivedTopics.length == expectedTopics.length) {
+								assert.sameMembers(receivedTopics, expectedTopics);
+								ws.end();
+								done();
+							}
+						});
+					});
+					redis.postMessages(expectedTopics.map(topic => ({ event: "topicUpdated", topic })));
+				}));
+			});
+		});
+		
+		it('should close the connection if an API key fails and the connection has no other keys', function (done) {
+			var ws = new WebSocket;
+			ws.on('message', function (data) {
+				onEvent(data, 'connected', Promise.coroutine(function* () {
+					var { apiKey } = makeAPIKey();
+					var stub = sinon.stub(zoteroAPI, 'getKeyInfo').callsFake(
+						() => Promise.reject(new utils.WSError(500, "API request timed out after 5000 ms"))
+					);
+					
+					// Public subscriptions don't count as other keys
+					var fields = yield ws.send({
+						action: 'createSubscriptions',
+						subscriptions: [{ topics: ['styles', 'translators'] }]
+					}, 'subscriptionsCreated');
+					assert.lengthOf(fields.errors, 0);
+					
+					ws.on('close', function (code) {
+						stub.restore();
+						assert.equal(code, 4500);
+						done();
+					});
+					ws.send({
+						action: 'createSubscriptions',
+						subscriptions: [{ apiKey }]
+					});
+				}));
+			});
+		});
+		
 		it('should allow connections under the rate limit', function (done) {
 			var {apiKey, apiKeyID} = makeAPIKey();
 			var topics = ['/users/123456'];
