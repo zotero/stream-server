@@ -69,6 +69,13 @@ module.exports = async function (onInit) {
 	async function handleWebSocketConnection(ws, req) {
 		log.info("Received WebSocket request", ws);
 		
+		// Without an 'error' listener, a protocol error from a single client (e.g., an invalid
+		// close code) is thrown as an uncaught exception and takes down the whole process. ws
+		// closes the connection itself after emitting 'error', so we just need to log it.
+		ws.on('error', function (e) {
+			log.warn("WebSocket error: " + e.message, ws);
+		});
+		
 		try {
 			var urlParts = url.parse(req.url, true);
 			var pathname = urlParts.pathname;
