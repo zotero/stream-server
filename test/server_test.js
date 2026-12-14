@@ -1580,5 +1580,26 @@ describe("Streamer Tests:", function () {
 				});
 			});
 		});
+		
+		it('should close the connection with non-string error messages', function () {
+			var calls = [];
+			var ws = {
+				close: function (code, reason) {
+					calls.push([code, reason]);
+				}
+			};
+			utils.wsEnd(ws, 429, async function text() {});
+			utils.wsEnd(ws, 1009, "");
+			utils.wsEnd(ws, 404);
+			utils.wsEnd(ws, 400, "\nfoo");
+			utils.wsEnd(ws, 400, "é".repeat(100));
+			assert.deepEqual(calls.slice(0, 4), [
+				[4429, "async function text() {}"],
+				[1009, ""],
+				[4404, ""],
+				[4400, ""]
+			]);
+			assert.equal(Buffer.byteLength(calls[4][1]), 122);
+		});
 	});
 })

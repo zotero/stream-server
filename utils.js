@@ -83,16 +83,24 @@ module.exports = function () {
 			else {
 				var logMessage = msg;
 			}
+			// An exception here would escape the caller's error handling and crash the process
+			if (typeof msg != 'string') {
+				msg = (msg === undefined || msg === null) ? "" : String(msg);
+			}
 			log.info(code + " - " + logMessage, ws);
 			
 			// For 500 errors other than 503, hide real error message unless this is a dev site
 			if (this.isServerError(code - 4000) && code != 4503 && (!config.has('dev') || !config.get('dev'))) {
 				msg = "Error";
 			}
-			// Close frame is 125, and we can only use 123
+			// Close frame is 125 bytes, and we can only use 123
 			const MAX_PAYLOAD = 123;
 			// Up to first newline or max payload, whichever comes first
-			ws.close(code, msg.match(/^[^\n]+/, msg)[0].substring(0, MAX_PAYLOAD));
+			msg = msg.split("\n")[0];
+			while (Buffer.byteLength(msg) > MAX_PAYLOAD) {
+				msg = msg.slice(0, -1);
+			}
+			ws.close(code, msg);
 		},
 		
 		getIPAddressFromRequest: function (request) {
