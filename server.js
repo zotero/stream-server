@@ -591,6 +591,9 @@ module.exports = async function (onInit) {
 		// Give server WebSocket powers
 		wss = new WebSocketServer({
 			server,
+			// Client messages are small JSON commands, so don't buffer more than this (ws
+			// defaults to 100 MiB). ws closes the connection with 1009 if it's exceeded.
+			maxPayload: 1e6,
 			verifyClient: function (info, cb) {
 				var pathname = url.parse(info.req.url).pathname;
 				if (pathname != '/') {
