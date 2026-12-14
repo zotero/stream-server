@@ -87,6 +87,7 @@ module.exports = async function (onInit) {
 			
 			if (pathname != '/') {
 				utils.wsEnd(ws, 404);
+				return;
 			}
 			
 			// If API key provided, subscribe to all available topics
