@@ -1556,4 +1556,29 @@ describe("Streamer Tests:", function () {
 			});
 		})
 	})
+	
+	describe("Error handling", function () {
+		it('should survive a client sending an invalid close code', function (done) {
+			var ws = new WebSocket;
+			ws.on('message', function (data) {
+				onEvent(data, 'connected', function () {
+					ws.on('close', function (code) {
+						// Protocol error
+						assert.equal(code, 1002);
+						// Server should still accept connections
+						var ws2 = new WebSocket;
+						ws2.on('message', function (data) {
+							onEvent(data, 'connected', function () {
+								ws2.end();
+								done();
+							});
+						});
+					});
+					// Masked close frame with invalid status code 9998, which the ws client
+					// library won't let us send via close()
+					ws._ws._socket.write(Buffer.from([0x88, 0x82, 0, 0, 0, 0, 0x27, 0x0e]));
+				});
+			});
+		});
+	});
 })
