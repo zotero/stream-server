@@ -67,7 +67,11 @@ module.exports = async function (onInit) {
 	
 	
 	async function handleWebSocketConnection(ws, req) {
-		log.info("Received WebSocket request", ws);
+		// Log the User-Agent to identify third-party clients
+		var userAgent = req.headers['user-agent'];
+		log.info("Received WebSocket request ("
+			+ (userAgent ? "User-Agent: " + JSON.stringify(userAgent.slice(0, 200)) : "no User-Agent")
+			+ ")", ws);
 		
 		// Without an 'error' listener, a protocol error from a single client (e.g., an invalid
 		// close code) is thrown as an uncaught exception and takes down the whole process. ws
